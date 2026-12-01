@@ -167,7 +167,8 @@ class TtsService : TextToSpeechService() {
         // byteArray is actually a ShortArray
         val byteArray = ByteArray(audio.size * 2)
         for (i in audio.indices) {
-            val sample = (audio[i] * 32767).toInt()
+            val limited = TtsEngine.softLimit(audio[i])
+            val sample = (limited * 32767f).toInt().coerceIn(-32768, 32767)
             byteArray[2 * i] = sample.toByte()
             byteArray[2 * i + 1] = (sample shr 8).toByte()
         }

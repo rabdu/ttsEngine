@@ -529,7 +529,7 @@ class MainActivity : ComponentActivity() {
                                                 CoroutineScope(Dispatchers.IO).launch {
                                                     for (samples in samplesChannel) {
                                                         for (i in samples.indices) {
-                                                            samples[i] *= TtsEngine.volume.value
+                                                            samples[i] = TtsEngine.softLimit(samples[i] * TtsEngine.volume.value)
                                                         }
                                                         track.write(
                                                             samples,

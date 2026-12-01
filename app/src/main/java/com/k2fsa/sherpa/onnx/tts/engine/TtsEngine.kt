@@ -60,6 +60,11 @@ object TtsEngine {
             .trim()
     }
 
+    fun softLimit(sample: Float): Float {
+        // tanh smoothly compresses loud peaks into [-1.0, 1.0] without clipping or wrapping
+        return kotlin.math.tanh(sample.toDouble()).toFloat()
+    }
+
     @JvmStatic
     fun createTts(context: Context, language: String) {
         if (tts == null || lang != language) {
