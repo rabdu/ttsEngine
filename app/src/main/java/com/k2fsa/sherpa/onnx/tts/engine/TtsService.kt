@@ -1,3 +1,4 @@
+
 package com.k2fsa.sherpa.onnx.tts.engine
 
 import android.media.AudioFormat
@@ -14,6 +15,8 @@ class TtsService : TextToSpeechService() {
     // Member variables to hold state for the callback
     private var currentPitch = 100f
     private var currentSynthesisCallback: SynthesisCallback? = null
+    @kotlin.jvm.Volatile private var isStopped = false
+    private var wroteAudio = false
 
     override fun onCreate() {
         Log.i(TAG, "onCreate tts service")
@@ -40,7 +43,7 @@ class TtsService : TextToSpeechService() {
     }
 
     override fun onGetLanguage(): Array<String> {  //returns language currently being used
-        return arrayOf(TtsEngine.lang!!, "", "")
+        return arrayOf(TtsEngine.lang ?: "", "", "")
     }
 
     // https://developer.android.com/reference/kotlin/android/speech/tts/TextToSpeechService#onLoadLanguage(kotlin.String,%20kotlin.String,%20kotlin.String)
@@ -63,13 +66,19 @@ class TtsService : TextToSpeechService() {
         }
     }
 
-    override fun onStop() {}
+    override fun onStop() {
+        Log.i(TAG, "onStop")
+        isStopped = true
+    }
 
     override fun onSynthesizeText(request: SynthesisRequest?, callback: SynthesisCallback?) {
         Log.i(TAG, "onSynthesizeText")
-        if (TtsEngine.tts == null || request == null || callback == null) {
+        if (request == null || callback == null) {
             return
         }
+        isStopped = false
+        wroteAudio = false
+
         val language = request.language
         val country = request.country
         val variant = request.variant
@@ -81,6 +90,15 @@ class TtsService : TextToSpeechService() {
             return
         } else {
             TtsEngine.createTts(application, language)
+        }
+
+        val tts = TtsEngine.tts ?: run {
+            callback.error()
+            return
+        }
+
+        if (isStopped) {
+            return
         }
 
         val preferenceHelper = PreferenceHelper(this)
@@ -95,12 +113,13 @@ class TtsService : TextToSpeechService() {
         if (preferenceHelper.getStripSSML()) text = TtsEngine.stripSsmlTags(text)
         text = TtsEngine.stripJapanese(text)
 
+        if (callback.start(tts.sampleRate(), AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+            return
+        }
 
-        val tts = TtsEngine.tts!!
-
-        callback.start(tts.sampleRate(), AudioFormat.ENCODING_PCM_16BIT, 1)
-
-        if (text.isBlank() || text.isEmpty()) {
+        if (text.isBlank()) {
+            val silence = ByteArray(320)
+            callback.audioAvailable(silence, 0, silence.size)
             callback.done()
             return
         }
@@ -109,22 +128,31 @@ class TtsService : TextToSpeechService() {
         currentPitch = pitch
         currentSynthesisCallback = callback
 
-        // FIX: Use a function reference (::ttsCallback) instead of an inline lambda.
-        // This forces the Kotlin compiler to generate the correct JNI signature: ([F)Ljava/lang/Integer;
-        tts.generateWithConfigAndCallback(
-            text = text,
-            config = GenerationConfig(sid = TtsEngine.speakerId.value, speed = TtsEngine.speed.value),
-            callback = ::ttsCallback,
-        )
+        try {
+            // FIX: Use a function reference (::ttsCallback) instead of an inline lambda.
+            // This forces the Kotlin compiler to generate the correct JNI signature: ([F)Ljava/lang/Integer;
+            tts.generateWithConfigAndCallback(
+                text = text,
+                config = GenerationConfig(sid = TtsEngine.speakerId.value, speed = TtsEngine.speed.value),
+                callback = ::ttsCallback,
+            )
 
-        callback.done()
-
-        // Clear state after synthesis is complete
-        currentSynthesisCallback = null
+            if (!isStopped) {
+                if (!wroteAudio) {
+                    val silence = ByteArray(320)
+                    callback.audioAvailable(silence, 0, silence.size)
+                }
+                callback.done()
+            }
+        } finally {
+            // Clear state after synthesis is complete
+            currentSynthesisCallback = null
+        }
     }
 
     // This MUST be a member function so we can use the ::ttsCallback reference
     private fun ttsCallback(floatSamples: FloatArray): Int {
+        if (isStopped) return 0
         val cb = currentSynthesisCallback ?: return 0
         val pitch = currentPitch
 
@@ -153,14 +181,19 @@ class TtsService : TextToSpeechService() {
         val maxBufferSize: Int = cb.maxBufferSize
         var offset = 0
         while (offset < samples.size) {
+            if (isStopped) return 0
             val bytesToWrite = Math.min(maxBufferSize, samples.size - offset)
-            cb.audioAvailable(samples, offset, bytesToWrite)
+            if (cb.audioAvailable(samples, offset, bytesToWrite) != TextToSpeech.SUCCESS) {
+                isStopped = true
+                return 0
+            }
+            wroteAudio = true
             offset += bytesToWrite
         }
 
         // 1 means to continue
         // 0 means to stop
-        return 1
+        return if (isStopped) 0 else 1
     }
 
     private fun floatArrayToByteArray(audio: FloatArray): ByteArray {
